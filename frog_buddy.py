@@ -6,9 +6,11 @@ How to use:
   * Pickle sits quietly and blinks. If your desktop is in front for
     a long time (DESKTOP_MINUTES), Pickle starts hopping to nudge you.
   * Pickle says a quick hi when you start (and after your laptop wakes up)
-  * Tap Pickle              -> menu: help with work, your tasks (see / add),
-                               a focus timer, job application help,
-                               your favourite links, tech news
+  * Tap Pickle              -> 4 buttons: Help with work (ask Claude, job
+                               applications, focus timer), My tasks (see / add),
+                               Music (play a song, pause, next), More (uni
+                               emails, tech news, favourite links)
+  * Step away from your Mac -> after a few minutes Pickle hops all over your screen
                                (tap again to close it)
   * Tap the speech bubble -> open the full article in your browser
   * Drag Pickle             -> move it anywhere
@@ -52,7 +54,7 @@ except ImportError:
 # Things you can change
 # ---------------------------------------------------------------
 BUDDY_NAME = "Pickle"
-YOUR_NAME = "friend"            # Pickle calls you this. Change it to your own name!
+YOUR_NAME = "friend"
 
 FROG_GREEN = "#7BC86C"
 BELLY_COLOR = "#D4F0A8"
@@ -157,6 +159,8 @@ HOP_TIME = 0.38             # seconds in the air
 
 DESKTOP_MINUTES = 10        # start hopping if your desktop is in front this long
 FOCUS_MINUTES = 25          # how long Pickle stays away when you start a focus session
+AWAY_MINUTES = 3            # after this long with no mouse or keyboard, Pickle hops around your screen
+                            # (set to 0 to turn it off)
 
 # Things you open a lot. Pickle shows them when you tap "Open my favourites".
 # Web links or folders on your Mac (like "~/Documents/MMA") both work. Up to 5.
@@ -165,8 +169,12 @@ FAVOURITES = [
     ("My Documents", "~/Documents"),
     ("Pickle on GitHub", "https://github.com/mariabssadh/pickle-desk-buddy"),
 ]
+UNI_EMAIL = "yourschool.edu"   # change to how your uni email ends, e.g. "mail.utoronto.ca"
+                            # Pickle catches you up on unread emails from the Mail app account
+                            # whose address ends in this (add your uni account to Mail first)
 DANCE_TO_MUSIC = True       # set to False if you don't want any dancing
 # Louder music = bigger dance moves. It reads your Spotify/Music volume and your Mac's volume.
+# Moves land on the beat: Pickle looks up each song's speed (BPM) on Deezer's free catalogue.
 
 # Pickle picks a dance from the song's genre. Dances: slow, happy, hype, afro, latin,
 # reggae, kpop, rave, rock, disco, country, float (see GENRE_DANCES further down).
@@ -404,6 +412,90 @@ def todoist_add(token, text):
         raise
 
 
+def music_app():
+    """Which music app to control: Spotify if it's open, else Apple Music if it's open, else Spotify."""
+    for app in ("Spotify", "Music"):
+        if subprocess.run(["pgrep", "-x", app], capture_output=True).returncode == 0:
+            return app
+    return "Spotify"
+
+
+def music_control(command):
+    """command: playpause, next track or previous track."""
+    app = music_app()
+    subprocess.run(["osascript", "-e", f'tell application "{app}" to {command}'],
+                   capture_output=True, timeout=10)
+
+
+def play_song(name):
+    """Open Spotify right on the song you asked for (one click to play)."""
+    query = urllib.parse.quote(name)
+    if sys.platform == "darwin":
+        subprocess.run(["open", f"spotify:search:{query}"])
+    else:
+        webbrowser.open(f"https://open.spotify.com/search/{query}")
+
+
+def read_uni_emails(domain=UNI_EMAIL, limit=15):
+    """Unread emails in your uni inbox, read from the Mac Mail app (nothing is sent anywhere)."""
+    if sys.platform != "darwin":
+        return None
+    script = f'''
+    set SEP to ASCII character 31
+    set ENDM to ASCII character 30
+    set out to ""
+    tell application "Mail"
+        repeat with acc in accounts
+            set isUni to false
+            repeat with a in (email addresses of acc)
+                if (a as string) contains "{domain}" then set isUni to true
+            end repeat
+            if isUni then
+                repeat with mb in (mailboxes of acc)
+                    if (name of mb) is in {{"INBOX", "Inbox"}} then
+                        set ms to (messages of mb whose read status is false)
+                        set n to count of ms
+                        if n > {limit} then set n to {limit}
+                        repeat with i from 1 to n
+                            set m to item i of ms
+                            set c to content of m
+                            if length of c > 800 then set c to text 1 thru 800 of c
+                            set out to out & (sender of m) & SEP & (subject of m) & SEP & (message id of m) & SEP & c & ENDM
+                        end repeat
+                    end if
+                end repeat
+            end if
+        end repeat
+    end tell
+    return out
+    '''
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        print(f"[{BUDDY_NAME}] couldn't read Mail: {r.stderr.strip()}")
+        return None
+    emails = []
+    for chunk in r.stdout.split("\x1e"):
+        parts = chunk.strip("\n").split("\x1f")
+        if len(parts) < 4:
+            continue
+        sender, subject, msg_id, body = parts[0], parts[1], parts[2], "\x1f".join(parts[3:])
+        name = re.sub(r"\s*<.*?>", "", sender).strip().strip('"') or sender
+        emails.append({"from": name, "subject": subject.strip() or "(no subject)", "body": body,
+                       "link": "message://%3C" + urllib.parse.quote(msg_id.strip("<> ")) + "%3E"})
+    return emails
+
+
+def email_gist(body):
+    """First real sentence of an email, skipping 'Hi all,' and similar."""
+    lines = [l.strip() for l in (body or "").splitlines() if l.strip()]
+    skip = re.compile(r"^(hi|hello|hey|dear|good (morning|afternoon|evening)|greetings|bonjour)\b.{0,40}[,!:]?$", re.I)
+    lines = [l for l in lines if not skip.match(l) and not l.startswith(("[EXTERNAL]", ">"))]
+    return first_sentence(" ".join(lines), limit=140)
+
+
 def open_favourite(target):
     target = os.path.expanduser(target)
     if target.startswith(("http://", "https://")):
@@ -452,13 +544,15 @@ def ask_claude(key, messages, system):
 # ---------- music check (Mac only) ----------
 
 def now_playing():
-    """What's playing in Spotify or Apple Music: (song, artist, genre, app volume 0-100) or None."""
+    """What's playing in Spotify or Apple Music:
+    (song, artist, genre, app volume 0-100, seconds into the song) or None."""
     if sys.platform != "darwin":
         return None
     asks = {
-        "Spotify": 'name of current track & "|" & artist of current track & "||" & (sound volume as string)',
+        "Spotify": ('name of current track & "|" & artist of current track & "||" & (sound volume as string)'
+                    ' & "|" & (player position as string)'),
         "Music": ('name of current track & "|" & artist of current track & "|" & genre of current track'
-                  ' & "|" & (sound volume as string)'),
+                  ' & "|" & (sound volume as string) & "|" & (player position as string)'),
     }
     for app, ask in asks.items():
         try:
@@ -471,12 +565,16 @@ def now_playing():
                  "-e", "end tell"],
                 capture_output=True, text=True, timeout=5).stdout.strip()
             if out:
-                song, artist, genre, vol = (out.split("|") + ["", "", "", ""])[:4]
+                song, artist, genre, vol, pos = (out.split("|") + ["", "", "", "", ""])[:5]
                 try:
                     vol = max(0, min(100, int(float(vol))))
                 except ValueError:
                     vol = 100
-                return song.strip(), artist.strip(), genre.strip(), vol
+                try:
+                    pos = float(pos.strip().replace(",", "."))   # some Macs write 12,5 instead of 12.5
+                except ValueError:
+                    pos = None
+                return song.strip(), artist.strip(), genre.strip(), vol, pos
         except Exception:
             pass
     return None
@@ -494,6 +592,19 @@ def system_volume():
         return 0 if muted == "true" else max(0, min(100, int(float(vol))))
     except Exception:
         return None
+
+
+def idle_seconds():
+    """How long since you last touched the mouse or keyboard (Mac only)."""
+    if sys.platform != "darwin":
+        return 0
+    try:
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"],
+                             capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r'"HIDIdleTime" = (\d+)', out)
+        return int(m.group(1)) / 1e9 if m else 0
+    except Exception:
+        return 0
 
 
 def dance_energy(app_volume, mac_volume):
@@ -549,6 +660,32 @@ DANCE_LINES = {
     "country": "Yeehaw! Hoedown time!",
     "float": "So graceful... like a ballet frog.",
 }
+
+
+def look_up_bpm(song, artist):
+    """Ask Deezer's free public catalogue how fast the song is (beats per minute). None if unknown."""
+    def get(url):
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.load(r)
+    found = get("https://api.deezer.com/search?limit=1&q="
+                + urllib.parse.quote(f'artist:"{artist}" track:"{song}"')).get("data") or \
+        get("https://api.deezer.com/search?limit=1&q=" + urllib.parse.quote(f"{artist} {song}")).get("data")
+    if not found:
+        return None
+    bpm = float(get(f"https://api.deezer.com/track/{found[0]['id']}").get("bpm") or 0)
+    if bpm <= 0:
+        return None
+    while bpm > 170:                                   # keep it in a danceable range
+        bpm /= 2
+    while bpm < 70:
+        bpm *= 2
+    return bpm
+
+
+# How long one move of each dance naturally takes (seconds). Pickle stretches or squeezes
+# these a little so the moves land on the song's real beats.
+STYLE_BEATS = {"happy": 0.42, "slow": 0.85, "hype": 0.3, "afro": 0.45, "latin": 0.38, "reggae": 0.6,
+               "kpop": 0.35, "rave": 0.25, "rock": 0.3, "disco": 0.4, "country": 0.4}
 
 
 def dance_for(genre):
@@ -1326,6 +1463,7 @@ class Frog:
         threading.Thread(target=self._refresh_loop, daemon=True).start()
         threading.Thread(target=self._music_loop, daemon=True).start()
         threading.Thread(target=self._front_loop, daemon=True).start()
+        threading.Thread(target=self._idle_loop, daemon=True).start()
         r.after(100, self.check_queue)
         r.after(30, self.animate)
         r.deiconify()                                  # show it only now that it's see-through
@@ -1503,6 +1641,58 @@ class Frog:
         return 0, "sit", 1.0
 
     # ---------- the main loop: runs 30 times a second ----------
+    # ---------- while you're away: hop all over the screen ----------
+    def _idle_loop(self):
+        while True:
+            self.q.put(("idle", idle_seconds()))
+            time.sleep(2)
+
+    def _idle_check(self, secs):
+        if AWAY_MINUTES <= 0:
+            return
+        if self.mode == "normal" and secs > AWAY_MINUTES * 60:
+            self.start_roam()
+        elif self.mode == "roam" and secs < 3:
+            self.stop_roam()
+
+    def start_roam(self):
+        self.mode = "roam"
+        self.hide_bubble()
+        self.set_button(False)
+        self.target, self.hop = None, None
+        self.home = (self.root.winfo_x(), self.root.winfo_y())
+        self.roam = None
+
+    def stop_roam(self):
+        self.mode = "normal"
+        self.root.geometry(f"+{self.home[0]}+{self.home[1]}")     # back to your corner
+        self._placed, self.shown = None, None
+        self.say(random.choice(["Welcome back!", "Oh hi! I was exploring.", "You're back! I missed you."]),
+                 seconds=4)
+
+    def _roam_step(self, t):
+        """One hop at a time: the whole window jumps to a random spot on the screen."""
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        if self.roam is None or t >= self.roam["end"] + self.roam["rest"]:
+            x0, y0 = self.root.winfo_x(), self.root.winfo_y()
+            fx, fy = self.x, self.base - self.ph           # where Pickle sits inside its window
+            lo_x, hi_x = 10 - fx, sw - fx - self.pw - 10    # keep Pickle itself fully on screen
+            lo_y, hi_y = 60 - fy, sh - self.base - 70       # below the menu bar, above the Dock
+            x1 = min(max(x0 + random.choice((-1, 1)) * random.randint(80, 240), lo_x), hi_x)
+            y1 = min(max(y0 + random.randint(-140, 140), lo_y), hi_y)
+            self.roam = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "start": t, "end": t + 0.6,
+                         "rest": random.uniform(0.2, 1.2), "flip": random.random() < 0.25,
+                         "spin": random.choice((-1, 1))}
+        r = self.roam
+        p = min(max((t - r["start"]) / (r["end"] - r["start"]), 0), 1)
+        arc = 90 * 4 * p * (1 - p)                       # up and down through the air
+        x = r["x0"] + (r["x1"] - r["x0"]) * p
+        y = r["y0"] + (r["y1"] - r["y0"]) * p - arc
+        self.root.geometry(f"+{int(x)}+{int(y)}")
+        flying = 0.05 < p < 0.95
+        self.set_look(("jump" if flying else "sit", "happy" if r["flip"] else False, flying))
+        self.place(angle=360 * p * r["spin"] if r["flip"] and flying else 0)
+
     def come_back(self):
         """Focus session over (or ended early): Pickle hops back in."""
         mins = max(1, round((time.time() - (self.away_until - FOCUS_MINUTES * 60)) / 60))
@@ -1518,6 +1708,10 @@ class Frog:
 
     def animate(self):
         t = time.time()
+        if self.mode == "roam":                          # you're away: hop all over the screen
+            self._roam_step(t)
+            self.root.after(33, self.animate)
+            return
         if self.mode == "away":                          # floating somewhere during your focus time
             self._check_mouse(t, 0)
             if t >= self.away_until:
@@ -1644,9 +1838,24 @@ class Frog:
 
     # ---------- dances ----------
     # Each dance returns: (pose, eyes, mouth, height, spin angle, side step, seconds between music notes)
+    def song_time(self, t):
+        """Seconds into the current song right now (guessed between checks)."""
+        seen = getattr(self, "song_seen", None)
+        return None if seen is None else self.song_pos + (t - seen)
+
+    def beat_time(self, t, style):
+        """A clock for the dance that ticks in step with the song's beats (when we know them)."""
+        bpm, base = getattr(self, "bpm", None), STYLE_BEATS.get(style)
+        song_t = self.song_time(t)
+        if not bpm or not base or song_t is None:
+            return t                                   # don't know the beat: freestyle
+        beat = 60.0 / bpm
+        steps = min((0.5, 1, 2), key=lambda m: abs(m * beat - base))   # half, single or double time
+        return song_t / (steps * beat) * base
+
     def _dance(self, t):
         move = getattr(self, "_dance_" + self.dance_style, self._dance_happy)
-        frame, eyes, mouth, height, angle, dx, gap = move(t)
+        frame, eyes, mouth, height, angle, dx, gap = move(self.beat_time(t, self.dance_style))
         # how loud the music is changes how big the moves are (eases in, no sudden jumps)
         target = getattr(self, "energy_target", 1.0)
         self.energy = getattr(self, "energy", 1.0) + (target - getattr(self, "energy", 1.0)) * 0.05
@@ -1792,7 +2001,13 @@ class Frog:
                 log(f"genre look-up failed: {ex}")
             style = dance_for(genre) if genre else "happy"
             log(f"{song} by {artist}: genre '{genre}' -> {style} dance")
-        self.q.put(("dance", song, style))
+        bpm = None
+        try:
+            bpm = look_up_bpm(song, artist)
+            log(f"{song}: {bpm} beats per minute" if bpm else f"{song}: speed unknown, dancing freestyle")
+        except Exception as ex:
+            log(f"bpm look-up failed: {ex}")
+        self.q.put(("dance", song, style, bpm))
 
     def _add_note(self):
         side = random.choice((-1, 1))
@@ -1824,21 +2039,19 @@ class Frog:
             self.say(f"Focus time! See you in {FOCUS_MINUTES} minutes. You've got this!")
         else:
             self.say(f"Bye bye! Good luck studying, {YOUR_NAME}!")
-        room_right = self.W - (self.x + self.pw) - 8
-        room_left = self.x - 8
-        self.drift_dir = 1 if room_right >= self.pad_w + 4 else -1     # put the pad on a side with room
-        if self.drift_dir < 0 and room_left < self.pad_w + 4 and room_right > room_left:
-            self.drift_dir = 1
-        if self.drift_dir > 0:
-            self.pad_x = min(self.x + self.pw + 8, self.W - self.pad_w - 4)
-        else:
-            self.pad_x = max(self.x - self.pad_w - 8, 4)
+        self.drift_dir = 1                               # always floats off to the right
+        self.pad_x = self.x + self.pw + 8
+        room_needed = self.W - self.pad_w - 4 - self.pw - 8
+        make_room = self.x > room_needed                 # too close to the edge: hop left first
         if self.drift_dir > 0:                       # just a small puddle, open to the side it floats off
             self.pond_x0, self.pond_x1 = min(self.x, self.pad_x) - 10, self.W + 4
         else:
             self.pond_x0, self.pond_x1 = -4, max(self.x + self.pw, self.pad_x + self.pad_w) + 10
         self.hop_from = self.x
         self.leave_stage, self.stage_t0 = "water", time.time()
+        if make_room:
+            self.target, self.hop_len = float(room_needed), HOP_LENGTH
+            self.leave_stage = "makeroom"
 
     def _leaving_step(self, t):
         """Lily pad pops up, frog hops on and floats away. Returns True."""
@@ -1851,7 +2064,16 @@ class Frog:
         talking = t < self.talk_until and int(t * 8) % 2 == 0
 
         self.c.itemconfigure(self.shadow, state="hidden")
-        if st == "water":                            # (no water any more) straight to the lily pad
+        if st == "makeroom":                         # a couple of hops left, to make room for the pad
+            hop = self._hop(t)
+            if hop:
+                height, frame, squash = hop
+                self.set_look((frame, blinking, talking))
+                self.place(bob=height)
+            else:
+                self.pad_x, self.hop_from = self.x + self.pw + 8, self.x
+                self.leave_stage, self.stage_t0 = "pad", t
+        elif st == "water":                          # (no water any more) straight to the lily pad
             self.leave_stage, self.stage_t0 = "pad", t
         elif st == "pad":                            # lily pad pops up
             p = min(e / 0.35, 1)
@@ -1948,9 +2170,8 @@ class Frog:
         self.hide_job = self.root.after(seconds * 1000, self.hide_bubble)
 
     # ---------- asking what you need ----------
-    MENU = [("Help with work (ask Claude)", "work"), ("My tasks", "taskmenu"),
-            (f"Focus for {FOCUS_MINUTES} minutes", "focus"), ("Job application help", "job"),
-            ("Open my favourites", "favs"), ("Tech news update", "news"), ("Not now, thanks", "later")]
+    MENU = [("Help with work", "workmenu"), ("My tasks", "taskmenu"),
+            ("Music", "musicmenu"), ("More...", "moremenu")]           # tap me again to close
 
     def greet(self):
         if self.mode != "normal":
@@ -1963,7 +2184,7 @@ class Frog:
         self.say(hello, seconds=GREETING_SECONDS + (4 if first_time else 0))   # just a quick hello
 
     def ask_menu(self):
-        if self.c.find_withtag("choice:work"):          # menu already open: tapping again closes it
+        if self.c.find_withtag(f"choice:{self.MENU[0][1]}"):   # menu already open: tapping again closes it
             self.hide_bubble()
             return
         self.say(random.choice(["What can I do for you?", "Need anything?", "How can I help?"]),
@@ -1984,7 +2205,37 @@ class Frog:
         return simpledialog.askstring(title, info, parent=self.root) or None
 
     def choose(self, action):
-        if action == "taskmenu":
+        if action == "workmenu":
+            self.say("Help with...", choices=[("Ask Claude a question", "work"), ("A job application", "job"),
+                                              (f"Focus for {FOCUS_MINUTES} minutes", "focus"),
+                                              ("Back", "menu")], seconds=15)
+        elif action == "moremenu":
+            self.say("More stuff:", choices=[("Catch me up on uni emails", "emails"), ("Tech news", "news"),
+                                             ("Open my favourites", "favs"), ("Back", "menu")], seconds=15)
+        elif action == "catchup":
+            self.say("Catch you up on...", choices=[("My uni emails", "emails"), ("Tech news", "news"),
+                                                    ("Back", "menu")], seconds=15)
+        elif action == "emailnext":
+            self.next_email(fresh=False)
+        elif action == "emails":
+            self.next_email()
+        elif action == "emailclaude":
+            self.emails_to_claude()
+        elif action == "musicmenu":
+            self.say("Music!", choices=[("Play a song...", "playsong"), ("Pause / play", "playpause"),
+                                        ("Next song", "nextsong"), ("Back", "menu")], seconds=15)
+        elif action == "playsong":
+            name = self.ask("Play a song", "What do you want to hear? (song, artist, or both)", ok="Play")
+            if name:
+                play_song(name)
+                self.say(f"Opening \"{name}\" in Spotify. Hit play and I'll dance!", seconds=6)
+        elif action == "playpause":
+            threading.Thread(target=music_control, args=("playpause",), daemon=True).start()
+            self.say("Done!", seconds=2)
+        elif action == "nextsong":
+            threading.Thread(target=music_control, args=("next track",), daemon=True).start()
+            self.say("Ooh, what's next?", seconds=3)
+        elif action == "taskmenu":
             self.say("Your tasks:", choices=[("See today's tasks", "tasks"), ("Add a task", "addtask"),
                                              ("Back", "menu")], seconds=15)
         elif action == "menu":
@@ -2283,6 +2534,57 @@ class Frog:
         self.say("Hmm, let me read this one...")
         threading.Thread(target=self._prepare, args=(item,), daemon=True).start()
 
+    # ---------- uni emails ----------
+    def next_email(self, fresh=True):
+        if self.mode in ("leaving", "away"):
+            return
+        if fresh or getattr(self, "emails", None) is None:
+            self.say("Checking your uni inbox...", seconds=30)
+            threading.Thread(target=lambda: self.q.put(("emails", read_uni_emails())), daemon=True).start()
+            return
+        seen = getattr(self, "seen_emails", set())
+        left = [e for e in self.emails if e["link"] not in seen]
+        if not left:
+            self.say("That's everything! You're all caught up on uni emails.", seconds=6)
+            return
+        e = left[0]
+        seen.add(e["link"]); self.seen_emails = seen
+        gist = email_gist(e["body"])
+        text = f"From {e['from']}: {e['subject']}." + (f" {gist}" if gist else "")
+        if len(text) > 200:
+            text = text[:200].rsplit(" ", 1)[0] + "..."
+        more = len(left) - 1
+        choices = [("Next email" + (f" ({more} more)" if more else ""), "emailnext")] if more else []
+        self.say(text, e["link"],
+                 choices=choices + [("Summarise all in Claude", "emailclaude"), ("Thanks, that's all", "later")],
+                 seconds=25)
+
+    def _got_emails(self, emails):
+        if emails is None:
+            self.say(f"I can't see your uni emails. Add your {UNI_EMAIL} account to the Mail app, "
+                     "then let me use Mail when your Mac asks.", seconds=12)
+            return
+        self.emails, self.seen_emails = emails, set()
+        if not emails:
+            self.say(random.choice(["No unread uni emails. Inbox zero, look at you!",
+                                    "Nothing new from uni. You're all caught up!"]), seconds=6)
+            return
+        n = len(emails)
+        self.say(f"You have {n}{'+' if n >= 15 else ''} unread uni email{'s' if n != 1 else ''}. Here's the first one...",
+                 seconds=2)
+        self.root.after(1800, lambda: self.next_email(fresh=False))
+
+    def emails_to_claude(self):
+        emails = getattr(self, "emails", None) or []
+        if not emails:
+            return
+        parts = [f"From: {e['from']}\nSubject: {e['subject']}\n{e['body'][:600]}" for e in emails]
+        prompt = ("Catch me up on these unread university emails in simple, everyday words. "
+                  "Start with anything that needs me to do something or has a deadline, then the rest "
+                  "in one short line each.\n\n" + "\n\n---\n\n".join(parts))
+        open_in_claude(prompt[:7000])
+        self.say("Opening Claude with your emails!", seconds=4)
+
     def _prepare(self, item):
         text = None
         if self.api_key:
@@ -2311,6 +2613,8 @@ class Frog:
                         self.items = msg[1]
                     elif not self.items:
                         self.say("I can't reach the internet right now. Check your Wi-Fi?")
+                elif msg[0] == "emails":
+                    self._got_emails(msg[1])
                 elif msg[0] == "say":
                     self.say(msg[1], msg[2], choices=[("Another story", "news"), ("Thanks, that's all", "later")])
                 elif msg[0] == "tasks":
@@ -2331,6 +2635,8 @@ class Frog:
                     else:
                         self.chat_history.pop()
                         add(BUDDY_NAME, "Hmm, I couldn't reach Claude. Try 'Open in Claude app' instead?")
+                elif msg[0] == "idle":
+                    self._idle_check(msg[1])
                 elif msg[0] == "front":
                     self._desktop_check(msg[1])
                 elif msg[0] == "music":
@@ -2338,7 +2644,14 @@ class Frog:
                     song = info[0] if info else None
                     if info:                                   # louder music = bigger dance
                         self.energy_target = dance_energy(info[3], msg[2] if len(msg) > 2 else None)
+                    pos = info[4] if info and len(info) > 4 else None
+                    now = time.time()
+                    if song and pos is not None:               # where we are in the song, for beat sync
+                        guess = self.song_time(now) if song == self.music else None
+                        if guess is None or abs(guess - pos) > 0.25:
+                            self.song_pos, self.song_seen = pos, now
                     if song and song != self.music:
+                        self.bpm = None
                         self.dance_style = "happy"            # until we know better
                         threading.Thread(target=self._pick_dance, args=(info,), daemon=True).start()
                     self.music = song
@@ -2346,6 +2659,7 @@ class Frog:
                     song, style = msg[1], msg[2]
                     if song == self.music:
                         self.dance_style = style
+                        self.bpm = msg[3] if len(msg) > 3 else None
                         if self.link is None:
                             line = DANCE_LINES.get(style, "Dance time!")
                             self.say(f"\"{song}\"! {line}")
@@ -2397,7 +2711,10 @@ class Frog:
         if choice:
             self.choose(choice)
         elif "bubble" in tags and self.link:
-            webbrowser.open(self.link)
+            if self.link.startswith("message:"):
+                subprocess.run(["open", self.link])          # opens the email in the Mail app
+            else:
+                webbrowser.open(self.link)
         elif "blob" in tags:
             self.ask_menu()
 
