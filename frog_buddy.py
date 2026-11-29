@@ -8,7 +8,7 @@ How to use:
   * Pickle says a quick hi when you start (and after your laptop wakes up)
   * Tap Pickle              -> 4 buttons: Help with work (ask Claude, job
                                applications, focus timer), My tasks (see / add),
-                               Music (play a song, pause, next), More (uni
+                               Music (play a song, pause, next), More (
                                emails, tech news, favourite links)
   * Step away from your Mac -> after a few minutes Pickle hops all over your screen
                                (tap again to close it)
@@ -169,9 +169,8 @@ FAVOURITES = [
     ("My Documents", "~/Documents"),
     ("Pickle on GitHub", "https://github.com/mariabssadh/pickle-desk-buddy"),
 ]
-UNI_EMAIL = "yourschool.edu"   # change to how your uni email ends, e.g. "mail.utoronto.ca"
-                            # Pickle catches you up on unread emails from the Mail app account
-                            # whose address ends in this (add your uni account to Mail first)
+MY_EMAIL = ""               # Pickle catches you up on unread emails in the Mail app, from the account
+                            # whose address contains this (leave it "" for all your accounts)
 DANCE_TO_MUSIC = True       # set to False if you don't want any dancing
 # Louder music = bigger dance moves. It reads your Spotify/Music volume and your Mac's volume.
 # Moves land on the beat: Pickle looks up each song's speed (BPM) on Deezer's free catalogue.
@@ -436,8 +435,8 @@ def play_song(name):
         webbrowser.open(f"https://open.spotify.com/search/{query}")
 
 
-def read_uni_emails(domain=UNI_EMAIL, limit=15):
-    """Unread emails in your uni inbox, read from the Mac Mail app (nothing is sent anywhere)."""
+def read_emails(domain=MY_EMAIL, limit=15):
+    """Unread emails in your inbox, read from the Mac Mail app (nothing is sent anywhere)."""
     if sys.platform != "darwin":
         return None
     script = f'''
@@ -446,11 +445,11 @@ def read_uni_emails(domain=UNI_EMAIL, limit=15):
     set out to ""
     tell application "Mail"
         repeat with acc in accounts
-            set isUni to false
+            set isMine to false
             repeat with a in (email addresses of acc)
-                if (a as string) contains "{domain}" then set isUni to true
+                if (a as string) contains "{domain}" then set isMine to true
             end repeat
-            if isUni then
+            if isMine then
                 repeat with mb in (mailboxes of acc)
                     if (name of mb) is in {{"INBOX", "Inbox"}} then
                         set ms to (messages of mb whose read status is false)
@@ -2210,10 +2209,10 @@ class Frog:
                                               (f"Focus for {FOCUS_MINUTES} minutes", "focus"),
                                               ("Back", "menu")], seconds=15)
         elif action == "moremenu":
-            self.say("More stuff:", choices=[("Catch me up on uni emails", "emails"), ("Tech news", "news"),
+            self.say("More stuff:", choices=[("Catch me up on emails", "emails"), ("Tech news", "news"),
                                              ("Open my favourites", "favs"), ("Back", "menu")], seconds=15)
         elif action == "catchup":
-            self.say("Catch you up on...", choices=[("My uni emails", "emails"), ("Tech news", "news"),
+            self.say("Catch you up on...", choices=[("My emails", "emails"), ("Tech news", "news"),
                                                     ("Back", "menu")], seconds=15)
         elif action == "emailnext":
             self.next_email(fresh=False)
@@ -2534,18 +2533,18 @@ class Frog:
         self.say("Hmm, let me read this one...")
         threading.Thread(target=self._prepare, args=(item,), daemon=True).start()
 
-    # ---------- uni emails ----------
+    # ---------- emails ----------
     def next_email(self, fresh=True):
         if self.mode in ("leaving", "away"):
             return
         if fresh or getattr(self, "emails", None) is None:
-            self.say("Checking your uni inbox...", seconds=30)
-            threading.Thread(target=lambda: self.q.put(("emails", read_uni_emails())), daemon=True).start()
+            self.say("Checking your inbox...", seconds=30)
+            threading.Thread(target=lambda: self.q.put(("emails", read_emails())), daemon=True).start()
             return
         seen = getattr(self, "seen_emails", set())
         left = [e for e in self.emails if e["link"] not in seen]
         if not left:
-            self.say("That's everything! You're all caught up on uni emails.", seconds=6)
+            self.say("That's everything! You're all caught up on emails.", seconds=6)
             return
         e = left[0]
         seen.add(e["link"]); self.seen_emails = seen
@@ -2561,16 +2560,16 @@ class Frog:
 
     def _got_emails(self, emails):
         if emails is None:
-            self.say(f"I can't see your uni emails. Add your {UNI_EMAIL} account to the Mail app, "
+            self.say("I can't see your emails. Add your email account to the Mail app, "
                      "then let me use Mail when your Mac asks.", seconds=12)
             return
         self.emails, self.seen_emails = emails, set()
         if not emails:
-            self.say(random.choice(["No unread uni emails. Inbox zero, look at you!",
-                                    "Nothing new from uni. You're all caught up!"]), seconds=6)
+            self.say(random.choice(["No unread emails. Inbox zero, look at you!",
+                                    "Nothing new in your inbox. You're all caught up!"]), seconds=6)
             return
         n = len(emails)
-        self.say(f"You have {n}{'+' if n >= 15 else ''} unread uni email{'s' if n != 1 else ''}. Here's the first one...",
+        self.say(f"You have {n}{'+' if n >= 15 else ''} unread email{'s' if n != 1 else ''}. Here's the first one...",
                  seconds=2)
         self.root.after(1800, lambda: self.next_email(fresh=False))
 
@@ -2579,7 +2578,7 @@ class Frog:
         if not emails:
             return
         parts = [f"From: {e['from']}\nSubject: {e['subject']}\n{e['body'][:600]}" for e in emails]
-        prompt = ("Catch me up on these unread university emails in simple, everyday words. "
+        prompt = ("Catch me up on these unread emails in simple, everyday words. "
                   "Start with anything that needs me to do something or has a deadline, then the rest "
                   "in one short line each.\n\n" + "\n\n---\n\n".join(parts))
         open_in_claude(prompt[:7000])
