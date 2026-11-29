@@ -1,6 +1,6 @@
 Say hi to your your new little desktop friend Pickle! 🐸 
 
-Pickle dancing
+![Pickle dancing](pickle-dancing.gif)
 
 What Pickle does
 Says hi when your laptop starts or wakes up ("Good morning, sunshine! I missed you!"), then the bubble disappears by itself.
