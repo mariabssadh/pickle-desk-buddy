@@ -1,0 +1,8 @@
+.pickle_todoist_key
+.pickle_claude_key
+.frog_key
+.pickle_state.json
+.pickle_pid
+pickle_log.txt
+.DS_Store
+__pycache__/
