@@ -1,61 +1,72 @@
-Say hi to your your new little desktop friend Pickle! 🐸 
+Say hi to your new little desktop friend Pickle! 🐸
 
 ![Pickle dancing](pickle-dancing.gif)
 
-What Pickle does
-Says hi when your laptop starts or wakes up ("Good morning, sunshine! I missed you!"), then the bubble disappears by itself.
-Tap Pickle for a little menu:
-Review today's tasks: shows your Todoist tasks for today, you can tap one to tick it off (Pickle cheers and does a flip).
-Help with work: type a question and Pickle opens the Claude app with it already typed in.
-Tech news: a headline from BBC, The Verge or TechCrunch.
-Dances to your music (Spotify or Apple Music), with a different dance for each genre: slow R&B sway, afrobeats groove, salsa twirls, k-pop choreo, rave double-flips, rock kicks, hoedowns and more.
-Trips if you swipe your mouse fast across its feet (It's cute, I swear!)
-Nudges you with little hops if you've been staring at your desktop for 10 minutes.
-Goes home when you need to focus: move your mouse to the bottom-left corner, click bye bye Pickle, and it floats away on a lily pad.
+## What Pickle does
+- Says hi when your laptop starts or wakes up
+- Dances to your Spotify or Apple Music, with a different dance for each genre (slow R&B sway, afrobeats groove, salsa twirls, k-pop choreo, rock kicks and more). His moves land on the beat and get bigger the louder you play it
+- Trips if you swipe your mouse fast across his feet
+- Hops around to nudge you if you've been staring at your desktop for 10 minutes
+- Hops all over your screen when you step away, then goes back to his corner when you return
+- Floats off on a lily pad when you click "bye bye Pickle" in the bottom-left corner
 
-Everything is free and no accounts are needed except an optional (free) Todoist token.
+## Tap Pickle for a menu
+- **Help with work** to ask Claude a question, get help with a job application, or start a 25-minute focus timer
+- **My tasks** to see, tick off or add Todoist tasks (he does a flip when you finish one)
+- **Music** to play any song in Spotify, pause or skip
+- **More** to catch up on unread emails, get tech news or open your favourite links
 
-Setup (Mac)
-Install Python from python.org (the macOS installer).
-In Applications → Python 3.x, double-click Install Certificates.command (lets Pickle fetch the news).
-Install the free drawing helper (lets Pickle use see-through Mac windows). In Terminal:
-/usr/local/bin/python3 -m pip install pyobjc-framework-Cocoa
-Put frog_buddy.py in your Home folder and open it in a text editor. Near the top, change YOUR_NAME = "friend" to your own name.
+Tap him again to close the menu, and don't worry, everything is free (the only account you might want is a free Todoist one).
 
-Start Pickle:
-/usr/local/bin/python3 ~/frog_buddy.py
+## Setup (Mac)
+1. Install Python from python.org (the macOS installer)
+2. In Applications → Python 3.x, double-click Install Certificates.command so Pickle can fetch the news
+3. Install the free drawing helper in Terminal so Pickle gets a see-through window
+   ```
+   /usr/local/bin/python3 -m pip install pyobjc-framework-Cocoa
+   ```
+4. Put frog_buddy.py in your Home folder, open it in a text editor and change YOUR_NAME = "friend" to your name
+5. Start Pickle
+   ```
+   /usr/local/bin/python3 ~/frog_buddy.py
+   ```
 
-Optional: start Pickle without Terminal
-As an app: open Script Editor, paste the line below, then File → Export as an Application named Pickle in your Applications folder.
-do shell script "/usr/local/bin/python3 $HOME/frog_buddy.py > /dev/null 2>&1 &"
+## Optional extras
+- **Start without Terminal** by opening Script Editor, pasting the line below, then File → Export as an Application named Pickle
+  ```
+  do shell script "/usr/local/bin/python3 $HOME/frog_buddy.py > /dev/null 2>&1 &"
+  ```
+- **Start at login** in System Settings → General → Login Items → + → Pickle
+- **Keyboard shortcut** in the Shortcuts app with Open App → Pickle, then ⓘ → Add Keyboard Shortcut
+- **Todoist** by tapping Pickle → My tasks → Connect Todoist and pasting your API token. It's saved in a hidden file on your computer and never goes into the code or GitHub
+- **Emails** by adding your email account to the Mac Mail app. Pickle catches you up on all your accounts, or just one if you set MY_EMAIL, and he only reads unread emails and never deletes or sends anything
 
-Every time you log in: System Settings → General → Login Items → + → Pickle.
+## Make it yours
+All the settings are at the top of frog_buddy.py.
 
-With a keyboard shortcut: in the Shortcuts app, make a shortcut with Open App → Pickle, then click ⓘ → Add Keyboard Shortcut.
-Optional: connect Todoist
+| Setting | What it does |
+|---|---|
+| BUDDY_NAME | The frog's name |
+| YOUR_NAME | What Pickle calls you |
+| FROG_GREEN, CHEEK_COLOR | Pickle's colours |
+| PIXEL | Size (3 is small, 4 is bigger) |
+| DANCE_TO_MUSIC | False turns dancing off |
+| ARTIST_DANCES | Pick a dance for an artist (there's an example in the file) |
+| DESKTOP_MINUTES | How long before the "back to work?" nudge |
+| FOCUS_MINUTES | How long a focus session lasts |
+| AWAY_MINUTES | How long you're away before he hops around (0 turns it off) |
+| MY_EMAIL | Which Mail account to catch you up on (empty means all of them) |
+| FAVOURITES | Links or folders for "Open my favourites" |
 
-Tap Pickle → Review today's tasks → Connect Todoist. Pickle opens your Todoist settings; copy your API token and paste it into the box. The token is saved in a hidden file on your own computer (~/.pickle_todoist_key). It is never stored in the code, and .gitignore keeps it out of GitHub.
+## How it works
+- Pickle is pixel art made from rows of letters, one small picture per pose, which keeps him smooth
+- On Macs he uses Apple's own see-through windows
+- Song genres come from Apple's free music catalogue and tempo from Deezer's, so he dances on the beat
+- Claude questions open the Claude app through a link, so there's no API cost
 
-Make it yours
+## Privacy
+- Your Todoist token and emails stay on your computer
+- The only things Pickle looks up online are news headlines, song genres and tempo, and your own Todoist tasks
+- A small log (~/pickle_log.txt) helps with troubleshooting and stays on your computer
 
-All the settings are at the top of frog_buddy.py:
-
-Setting	What it does
-BUDDY_NAME	The frog's name
-YOUR_NAME	What Pickle calls you
-FROG_GREEN, CHEEK_COLOR	Pickle's colours
-PIXEL	Size: 3 is small, 4 is bigger
-DANCE_TO_MUSIC	False turns dancing off
-ARTIST_DANCES	Pick a dance for an artist, e.g. {"Maxwell": "slow"}
-DESKTOP_MINUTES	How long before the "back to work?" nudge
-How it works (for the curious)
-Pickle is drawn as pixel art from rows of letters (each letter is a colour), turned into one small picture per pose. Swapping pictures, instead of moving hundreds of squares, keeps the animation smooth.
-On Macs it draws with Apple's own windows (via the free pyobjc helper), which allows a truly see-through background. Without the helper it falls back to Python's built-in Tk.
-Song genres come from Apple's free public music catalogue, matched to one of 12 dance styles.
-Todoist tasks use Todoist's official API. Claude questions open the Claude app through a link, so there's no API cost.
-Privacy
-Your Todoist token stays in a hidden file on your computer and is never uploaded.
-Pickle doesn't collect or send any data except: news headlines it downloads, song names it looks up for genres, and Todoist requests made with your own token.
-A small log (~/pickle_log.txt) helps with troubleshooting and stays on your computer.
-
-Disclaimer: the idea is mine and took a while to perfect, but the readme and code have been created with the help of Claude :)
+Disclaimer, the idea is mine and took a while to perfect, but the readme and code were made with the help of Claude :)
