@@ -6,7 +6,9 @@ How to use:
   * Pickle sits quietly and blinks. If your desktop is in front for
     a long time (DESKTOP_MINUTES), Pickle starts hopping to nudge you.
   * Pickle says a quick hi when you start (and after your laptop wakes up)
-  * Tap Pickle              -> menu: help with work, today's tasks, tech news
+  * Tap Pickle              -> menu: help with work, your tasks (see / add),
+                               a focus timer, job application help,
+                               your favourite links, tech news
                                (tap again to close it)
   * Tap the speech bubble -> open the full article in your browser
   * Drag Pickle             -> move it anywhere
@@ -15,7 +17,7 @@ How to use:
     (afrobeats, latin, reggae, k-pop, hip-hop, electronic, rock, disco,
     country, classical, R&B and pop each get their own dance)
   * Move your mouse to the bottom-left corner of the screen and press
-    "bye bye Pickle" -> Pickle floats away on a lily pad
+    "bye bye Pickle" -> Pickle hops on a lily pad and floats away
   * Right-click Pickle      -> menu (next, refresh, hide bubble, bye bye)
 
 Optional: for news rewritten in very simple words, put a Claude API key
@@ -34,6 +36,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -153,7 +156,17 @@ HOP_HEIGHT = 5 * PIXEL      # how high each hop goes
 HOP_TIME = 0.38             # seconds in the air
 
 DESKTOP_MINUTES = 10        # start hopping if your desktop is in front this long
+FOCUS_MINUTES = 25          # how long Pickle stays away when you start a focus session
+
+# Things you open a lot. Pickle shows them when you tap "Open my favourites".
+# Web links or folders on your Mac (like "~/Documents/MMA") both work. Up to 5.
+FAVOURITES = [
+    ("Todoist", "https://app.todoist.com/app/today"),
+    ("My Documents", "~/Documents"),
+    ("Pickle on GitHub", "https://github.com/mariabssadh/pickle-desk-buddy"),
+]
 DANCE_TO_MUSIC = True       # set to False if you don't want any dancing
+# Louder music = bigger dance moves. It reads your Spotify/Music volume and your Mac's volume.
 
 # Pickle picks a dance from the song's genre. Dances: slow, happy, hype, afro, latin,
 # reggae, kpop, rave, rock, disco, country, float (see GENRE_DANCES further down).
@@ -373,6 +386,34 @@ def todoist_request(token, path, method="GET", params=None):
     return json.loads(body) if body.strip() else {}
 
 
+def todoist_add(token, text):
+    """Add a task. Todoist's quick add understands things like "email prof tomorrow at 3pm"."""
+    def post(path, payload):
+        req = urllib.request.Request("https://api.todoist.com/api/v1" + path, method="POST",
+                                     data=json.dumps(payload).encode(),
+                                     headers={"Authorization": f"Bearer {token}",
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = r.read()
+        return json.loads(body) if body.strip() else {}
+    try:
+        return post("/tasks/quick", {"text": text})
+    except urllib.error.HTTPError as ex:
+        if ex.code in (400, 404, 405, 410):            # quick add not available: add it plainly
+            return post("/tasks", {"content": text})
+        raise
+
+
+def open_favourite(target):
+    target = os.path.expanduser(target)
+    if target.startswith(("http://", "https://")):
+        webbrowser.open(target)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", target])
+    else:
+        webbrowser.open("file://" + target)
+
+
 def todoist_today(token):
     """Today's and overdue tasks, late ones first, then by priority."""
     data = todoist_request(token, "/tasks/filter", params={"query": "today | overdue", "limit": 50})
@@ -411,12 +452,13 @@ def ask_claude(key, messages, system):
 # ---------- music check (Mac only) ----------
 
 def now_playing():
-    """What's playing in Spotify or Apple Music: (song, artist, genre) or None."""
+    """What's playing in Spotify or Apple Music: (song, artist, genre, app volume 0-100) or None."""
     if sys.platform != "darwin":
         return None
     asks = {
-        "Spotify": 'name of current track & "|" & artist of current track & "|"',
-        "Music": 'name of current track & "|" & artist of current track & "|" & genre of current track',
+        "Spotify": 'name of current track & "|" & artist of current track & "||" & (sound volume as string)',
+        "Music": ('name of current track & "|" & artist of current track & "|" & genre of current track'
+                  ' & "|" & (sound volume as string)'),
     }
     for app, ask in asks.items():
         try:
@@ -429,11 +471,36 @@ def now_playing():
                  "-e", "end tell"],
                 capture_output=True, text=True, timeout=5).stdout.strip()
             if out:
-                song, artist, genre = (out.split("|") + ["", "", ""])[:3]
-                return song.strip(), artist.strip(), genre.strip()
+                song, artist, genre, vol = (out.split("|") + ["", "", "", ""])[:4]
+                try:
+                    vol = max(0, min(100, int(float(vol))))
+                except ValueError:
+                    vol = 100
+                return song.strip(), artist.strip(), genre.strip(), vol
         except Exception:
             pass
     return None
+
+
+def system_volume():
+    """Your Mac's volume, 0-100 (0 when muted), or None if it can't be read."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(["osascript", "-e", "set v to get volume settings",
+                              "-e", 'return (output volume of v as string) & "|" & (output muted of v as string)'],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        vol, muted = (out.split("|") + ["", ""])[:2]
+        return 0 if muted == "true" else max(0, min(100, int(float(vol))))
+    except Exception:
+        return None
+
+
+def dance_energy(app_volume, mac_volume):
+    """Turn the two volume knobs into how big Pickle dances: 0 = still, 1 = normal, up to 1.6 = wild."""
+    loud = (app_volume if app_volume is not None else 100) / 100
+    loud *= (mac_volume if mac_volume is not None else 60) / 100
+    return 0.0 if loud <= 0 else 0.4 + 1.2 * math.sqrt(loud)
 
 
 def look_up_genre(song, artist):
@@ -1301,26 +1368,18 @@ class Frog:
         self.pad_w = PAD_PIXEL * len(LILY_PAD[0])
         self.pad_h = PAD_PIXEL * len(LILY_PAD)
 
-    def draw_pond(self, t, water_h, pad_x=None, pad_rise=1.0):
-        """water_h: how deep the water is (0 = gone). pad_rise: 0 under water, 1 floating."""
+    def draw_pond(self, t, water_h, pad_x=None, pad_rise=1.0, lift=0.0):
+        """Draw the lily pad resting on the ground (no water). water_h 0 = hide it.
+        pad_rise: 0 = just popping up, 1 = ready. lift: how high it has floated up."""
         c = self.c
-        if water_h <= 0:
-            c.itemconfigure("pond", state="hidden")
-            return None
-        top = self.H - water_h
-        x0, x1 = self.pond_x0, self.pond_x1
-        c.coords(self.water, x0, top, x1, self.H + 4)
-        c.itemconfigure(self.water, state="normal")
-        for i, w in enumerate(self.waves):          # little ripples drifting along
-            x = x0 + (i * 37 - t * 12) % max(x1 - x0 - 14, 1)
-            y = top + 5 + (i % 2) * 4
-            c.coords(w, x, y, x + 14, y + 2)
-            c.itemconfigure(w, state="normal" if water_h > 10 else "hidden")
-        if pad_x is None:
+        c.itemconfigure(self.water, state="hidden")
+        for w in self.waves:
+            c.itemconfigure(w, state="hidden")
+        if water_h <= 0 or pad_x is None:
             c.itemconfigure(self.pad_img, state="hidden")
             return None
-        bob = 0.4 * PIXEL * math.sin(t * 3.5)
-        pad_top = top - self.pad_h / 2 + bob + (1 - pad_rise) * 5 * PIXEL
+        bob = 0.4 * PIXEL * math.sin(t * 3.5) if lift > 0 else 0   # only bobs once it floats
+        pad_top = self.base - self.pad_h * 0.75 + (1 - pad_rise) * 4 * PIXEL - lift + bob
         c.coords(self.pad_img, pad_x, pad_top)
         c.itemconfigure(self.pad_img, state="normal")
         return pad_top                               # where the frog sits
@@ -1336,11 +1395,18 @@ class Frog:
         c = self.btn_canvas = tk.Canvas(top, width=bw, height=bh, bg=bg, highlightthickness=0, bd=0)
         c.pack()
         c.create_rectangle(2, 2, bw - 2, bh - 2, fill="#FFE08A", outline=OUTLINE_COLOR, width=2)
-        c.create_text(bw / 2, bh / 2, text=f"bye bye {BUDDY_NAME}",
-                      font=("Helvetica Neue", 11, "bold"), fill=OUTLINE_COLOR)
-        c.bind("<ButtonRelease-1>", lambda e: self.leave())
+        self.btn_label = c.create_text(bw / 2, bh / 2, text=f"bye bye {BUDDY_NAME}",
+                                       font=("Helvetica Neue", 11, "bold"), fill=OUTLINE_COLOR)
+        c.bind("<ButtonRelease-1>", lambda e: self.come_back() if self.mode == "away" else self.leave())
         self.btn_shown = True
         self.set_button(False)
+
+    def set_button_label(self, text):
+        try:
+            if self.btn_label is not None:
+                self.btn_canvas.itemconfigure(self.btn_label, text=text)
+        except Exception:
+            pass
 
     def set_button(self, show):
         if show == self.btn_shown:
@@ -1437,8 +1503,27 @@ class Frog:
         return 0, "sit", 1.0
 
     # ---------- the main loop: runs 30 times a second ----------
+    def come_back(self):
+        """Focus session over (or ended early): Pickle hops back in."""
+        mins = max(1, round((time.time() - (self.away_until - FOCUS_MINUTES * 60)) / 60))
+        self.mode, self.hidden, self.shown = "normal", False, None
+        self.focusing = False
+        self.set_button_label(f"bye bye {BUDDY_NAME}")
+        self.c.itemconfigure(self.frog_img, state="normal")
+        self.c.itemconfigure(self.shadow, state="normal")
+        self.x, self.hop, self.hop_len = float(self.W + 4), None, HOP_LENGTH
+        self.target = self.right_spot                    # hops back in from the edge
+        self.say(f"I'm back! You focused for {mins} minute{'s' if mins != 1 else ''}. "
+                 "Time for a little break!", seconds=10)
+
     def animate(self):
         t = time.time()
+        if self.mode == "away":                          # floating somewhere during your focus time
+            self._check_mouse(t, 0)
+            if t >= self.away_until:
+                self.come_back()
+            self.root.after(250, self.animate)
+            return
         if t - self.frame_t > 300 and self.mode == "normal":   # laptop was asleep for a while
             self.root.after(500, self.greet)
         self.frame_t = t
@@ -1488,7 +1573,7 @@ class Frog:
             lx, ly = px - r.winfo_rootx(), py - r.winfo_rooty()
         except tk.TclError:
             return
-        if self.mode != "leaving":                     # mouse in the bottom-left corner?
+        if self.mode in ("normal", "trip", "away"):     # mouse in the bottom-left corner?
             self.set_button(px < 170 and py > r.winfo_screenheight() - 70)
         prev, self.prev_ptr = self.prev_ptr, (lx, ly)
         if not prev or self.dragging or self.mode != "normal" or t < self.trip_cooldown or dt <= 0:
@@ -1554,7 +1639,7 @@ class Frog:
     # ---------- dancing ----------
     def _music_loop(self):
         while True:
-            self.q.put(("music", now_playing()))
+            self.q.put(("music", now_playing(), system_volume()))
             time.sleep(3)
 
     # ---------- dances ----------
@@ -1562,10 +1647,21 @@ class Frog:
     def _dance(self, t):
         move = getattr(self, "_dance_" + self.dance_style, self._dance_happy)
         frame, eyes, mouth, height, angle, dx, gap = move(t)
+        # how loud the music is changes how big the moves are (eases in, no sudden jumps)
+        target = getattr(self, "energy_target", 1.0)
+        self.energy = getattr(self, "energy", 1.0) + (target - getattr(self, "energy", 1.0)) * 0.05
+        k = self.energy
+        if k < 0.05:                                   # muted: just a tiny happy bop
+            frame, angle, dx, height = "sit", 0, 0, 0.5 * PIXEL * abs(math.sin(t * 3))
+            gap = 99
+        elif k < 0.65 and angle:                       # quiet: no big flips, just the groove
+            angle, frame = 0, "sit"
+        height *= k
+        dx *= min(k, 1.3)
         self.set_look((frame, eyes, mouth))
         self.place(bob=height, angle=angle, dx=dx)
         if t > getattr(self, "next_note", 0):
-            self.next_note = t + gap
+            self.next_note = t + gap / max(k, 0.3)    # louder = more music notes
             self._add_note()
 
     @staticmethod
@@ -1687,7 +1783,7 @@ class Frog:
         return "jump", "closed", False, height, angle, 0, 2.5
 
     def _pick_dance(self, info):
-        song, artist, genre = info
+        song, artist, genre = info[:3]
         style = ARTIST_DANCES.get(artist)
         if not style:
             try:
@@ -1716,15 +1812,23 @@ class Frog:
         self.particles = keep
 
     # ---------- going home ----------
-    def leave(self):
-        if self.mode == "leaving":
+    def leave(self, focus=False):
+        if self.mode in ("leaving", "away"):
             return
         self.mode = "leaving"
+        self.focusing = focus
         self.set_button(False)
         self.c.delete("fx")
         self.target, self.hop = None, None
-        self.say(f"Bye bye! Good luck studying, {YOUR_NAME}!")
-        self.drift_dir = 1 if self.x + self.pw / 2 > self.W / 2 else -1   # float off the nearest side
+        if focus:
+            self.say(f"Focus time! See you in {FOCUS_MINUTES} minutes. You've got this!")
+        else:
+            self.say(f"Bye bye! Good luck studying, {YOUR_NAME}!")
+        room_right = self.W - (self.x + self.pw) - 8
+        room_left = self.x - 8
+        self.drift_dir = 1 if room_right >= self.pad_w + 4 else -1     # put the pad on a side with room
+        if self.drift_dir < 0 and room_left < self.pad_w + 4 and room_right > room_left:
+            self.drift_dir = 1
         if self.drift_dir > 0:
             self.pad_x = min(self.x + self.pw + 8, self.W - self.pad_w - 4)
         else:
@@ -1737,7 +1841,7 @@ class Frog:
         self.leave_stage, self.stage_t0 = "water", time.time()
 
     def _leaving_step(self, t):
-        """Pond fills, lily pad pops up, frog hops on and floats away. Returns True."""
+        """Lily pad pops up, frog hops on and floats away. Returns True."""
         st, e = self.leave_stage, t - self.stage_t0
         dt = min(t - getattr(self, "_lt", t), 0.1)
         self._lt = t
@@ -1747,25 +1851,20 @@ class Frog:
         talking = t < self.talk_until and int(t * 8) % 2 == 0
 
         self.c.itemconfigure(self.shadow, state="hidden")
-        if st == "water":                            # water ripples in
-            p = min(e / 0.5, 1)
-            self.draw_pond(t, deep * p)
-            self.set_look(("sit", blinking, talking))
-            self.place(bob=deep * p * 0.5)
-            if p >= 1:
-                self.leave_stage, self.stage_t0 = "pad", t
+        if st == "water":                            # (no water any more) straight to the lily pad
+            self.leave_stage, self.stage_t0 = "pad", t
         elif st == "pad":                            # lily pad pops up
             p = min(e / 0.35, 1)
             self.draw_pond(t, deep, self.pad_x, pad_rise=p)
             self.set_look(("sit", blinking, talking))
-            self.place(bob=deep * 0.5)
+            self.place()
             if p >= 1:
                 self.leave_stage, self.stage_t0 = "hop", t
         elif st == "hop":                            # boing, onto the pad
             p = min(e / 0.5, 1)
             pad_top = self.draw_pond(t, deep, self.pad_x)
             land = self.base - (pad_top + 2.5 * PIXEL)
-            start = deep * 0.5
+            start = 0
             self.x = self.hop_from + (on_pad_x - self.hop_from) * p
             height = start + (land - start) * p + 7 * PIXEL * 4 * p * (1 - p)
             self.set_look(("jump" if 0.1 < p < 0.9 else "sit", False, False))
@@ -1775,13 +1874,15 @@ class Frog:
                 self.leave_stage, self.stage_t0 = "wave", t
                 self.say(random.choice(["Bye bye!", "See you later!", "Ribbit, bye!"]))
         elif st in ("wave", "drift"):                # floating away
+            lift = 0.0
             if st == "drift":
                 speed = 25 + 160 * e
                 self.pad_x += self.drift_dir * speed * dt
+                lift = min(e * 30, 5 * PIXEL)           # the pad floats up a little as it flies off
             elif e > 0.9:
                 self.leave_stage, self.stage_t0 = "drift", t
                 self.hide_bubble()
-            pad_top = self.draw_pond(t, deep, self.pad_x)
+            pad_top = self.draw_pond(t, deep, self.pad_x, lift=lift)
             self.x = self.pad_x + (self.pad_w - self.pw) / 2
             self.set_look(("sit", blinking, talking))
             self.place(bob=self.base - (pad_top + 2.5 * PIXEL), squash=1 + 0.03 * math.sin(t * 7))
@@ -1789,10 +1890,15 @@ class Frog:
             if self.pad_x > self.W + 10 or self.pad_x + self.pad_w < -10:
                 self.hide_pip()
                 self.leave_stage, self.stage_t0 = "drain", t
-        elif st == "drain":                          # water drains away
-            p = min(e / 0.5, 1)
-            self.draw_pond(t, deep * (1 - p))
-            if p >= 1:
+        elif st == "drain":                          # all gone
+            self.draw_pond(t, 0)
+            if e > 0.3:
+                if getattr(self, "focusing", False):   # focus session: come back later
+                    self.mode = "away"
+                    self.away_until = t + FOCUS_MINUTES * 60
+                    self.set_button_label("end focus")
+                    self.root.after(33, self.animate)
+                    return True
                 self.root.destroy()
                 return True
 
@@ -1842,8 +1948,9 @@ class Frog:
         self.hide_job = self.root.after(seconds * 1000, self.hide_bubble)
 
     # ---------- asking what you need ----------
-    MENU = [("Help with work (ask Claude)", "work"), ("Review today's tasks", "tasks"),
-            ("Tech news update", "news"), ("Not now, thanks", "later")]
+    MENU = [("Help with work (ask Claude)", "work"), ("My tasks", "taskmenu"),
+            (f"Focus for {FOCUS_MINUTES} minutes", "focus"), ("Job application help", "job"),
+            ("Open my favourites", "favs"), ("Tech news update", "news"), ("Not now, thanks", "later")]
 
     def greet(self):
         if self.mode != "normal":
@@ -1868,8 +1975,35 @@ class Frog:
         if repeat:
             self.root.after(60_000, self._remember_time)
 
+    def ask(self, title, info, ok="OK", tall=False):
+        """Pop up a small box to type something. Returns the text, or None."""
+        if USING_COCOA:
+            answer = tk.ask_text(title, info, ok=ok, tall=tall)
+            return answer[0] if answer and answer[0] else None
+        from tkinter import simpledialog
+        return simpledialog.askstring(title, info, parent=self.root) or None
+
     def choose(self, action):
-        if action == "later":
+        if action == "taskmenu":
+            self.say("Your tasks:", choices=[("See today's tasks", "tasks"), ("Add a task", "addtask"),
+                                             ("Back", "menu")], seconds=15)
+        elif action == "menu":
+            self.ask_menu()
+        elif action == "addtask":
+            self.add_task()
+        elif action == "focus":
+            self.leave(focus=True)
+        elif action == "job":
+            self.job_help()
+        elif action == "favs":
+            self.say("Where to?", choices=[(name, f"fav:{i}") for i, (name, _) in enumerate(FAVOURITES[:5])]
+                     + [("Back", "menu")], seconds=15)
+        elif action.startswith("fav:"):
+            i = int(action[4:])
+            if 0 <= i < len(FAVOURITES):
+                open_favourite(FAVOURITES[i][1])
+                self.say(f"Opening {FAVOURITES[i][0]}!", seconds=3)
+        elif action == "later":
             self.say(random.choice(["Okay! I'll be right here.", "No problem! Tap me if you need me."]), seconds=4)
         elif action == "news":
             self.next_news()
@@ -1894,6 +2028,38 @@ class Frog:
                 threading.Thread(target=self._tick, args=(task,), daemon=True).start()
         elif action == "undo" and self.last_done:
             threading.Thread(target=self._tick, args=(self.last_done, True), daemon=True).start()
+
+    def add_task(self):
+        token = read_key(TODOIST_KEY_FILE, "TODOIST_API_TOKEN")
+        if not token:
+            self.say("Connect Todoist first and I can add tasks for you!",
+                     choices=[("Connect Todoist", "todoist_key"), ("Not now", "later")], seconds=30)
+            return
+        text = self.ask("Add a task", "What do you need to do? You can add when, like "
+                        "\"email prof tomorrow at 3pm\".", ok="Add")
+        if not text:
+            return
+        self.say("Adding it...", seconds=5)
+        def work():
+            try:
+                todoist_add(token, text)
+                self.q.put(("added", text, True))
+            except Exception as ex:
+                log(f"todoist add failed: {ex}")
+                self.q.put(("added", text, False))
+        threading.Thread(target=work, daemon=True).start()
+
+    def job_help(self):
+        posting = self.ask("Job application help",
+                           "Paste the job posting (or its link). I'll open Claude ready to help you "
+                           "tailor your resume and cover letter.", ok="Open in Claude", tall=True)
+        if not posting:
+            return
+        open_in_claude("Hi Claude! Can you help me with a job application? Please help me tailor my "
+                       "resume and write a short, natural cover letter for this role. Ask me for my "
+                       "resume or anything else you need first. Use simple, clear English.\n\n"
+                       f"Job posting:\n{posting}")
+        self.say("Claude's ready with your job post. Good luck!", seconds=6)
 
     # ---------- Todoist tasks ----------
     def show_tasks(self):
@@ -2101,7 +2267,7 @@ class Frog:
             self.q.put(("news", fetch_all()))
 
     def next_news(self):
-        if self.mode == "leaving":
+        if self.mode in ("leaving", "away"):
             return
         if not self.items:
             self.say("I don't have news yet... I'm still looking! Try again in a moment.")
@@ -2138,7 +2304,7 @@ class Frog:
         try:
             while True:
                 msg = self.q.get_nowait()
-                if self.mode == "leaving":
+                if self.mode in ("leaving", "away"):
                     continue
                 if msg[0] == "news":
                     if msg[1]:
@@ -2149,6 +2315,12 @@ class Frog:
                     self.say(msg[1], msg[2], choices=[("Another story", "news"), ("Thanks, that's all", "later")])
                 elif msg[0] == "tasks":
                     self._show_task_list(msg[1])
+                elif msg[0] == "added":
+                    if msg[2]:
+                        self.say(random.choice(["Added!", "Got it!", "On your list!"]) + f" \"{msg[1]}\"", seconds=6)
+                        self.celebrate()
+                    else:
+                        self.say("Hmm, Todoist didn't take that. Try again in a bit?", seconds=6)
                 elif msg[0] == "ticked":
                     self._after_tick(msg[1], msg[2])
                 elif msg[0] == "chat":
@@ -2164,6 +2336,8 @@ class Frog:
                 elif msg[0] == "music":
                     info = msg[1]
                     song = info[0] if info else None
+                    if info:                                   # louder music = bigger dance
+                        self.energy_target = dance_energy(info[3], msg[2] if len(msg) > 2 else None)
                     if song and song != self.music:
                         self.dance_style = "happy"            # until we know better
                         threading.Thread(target=self._pick_dance, args=(info,), daemon=True).start()
