@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Pickle - a little pixel frog who hops around your Mac screen and tells you tech news.
+Pickle - a little pixel frog who lives on your Mac or Windows screen.
 
 How to use:
   * Pickle sits quietly and blinks. If your desktop is in front for
@@ -18,6 +18,7 @@ How to use:
   * Play music in Spotify or Apple Music     -> Pickle dances to match the genre
     (afrobeats, latin, reggae, k-pop, hip-hop, electronic, rock, disco,
     country, classical, R&B and pop each get their own dance)
+  * On Windows, the email catch-up isn't available (it uses the Mac Mail app)
   * Move your mouse to the bottom-left corner of the screen and press
     "bye bye Pickle" -> Pickle hops on a lily pad and floats away
   * Right-click Pickle      -> menu (next, refresh, hide bubble, bye bye)
@@ -45,6 +46,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 import struct
 import zlib
+IS_WIN = sys.platform.startswith("win")
 try:
     import tkinter as tk          # only needed if the Apple drawing helper is missing
 except ImportError:
@@ -194,9 +196,10 @@ CLAUDE_MODEL = "claude-haiku-5-5"        # used to make news simpler
 CLAUDE_CHAT_MODEL = "claude-sonnet-5-5"  # used when you ask Pickle for help
 # ---------------------------------------------------------------
 
-FONT = ("Helvetica Neue", 12)
-CHOICE_FONT = ("Helvetica Neue", 11, "bold")
-SMALL_FONT = ("Helvetica Neue", 10)
+UI_FONT = "Segoe UI" if IS_WIN else "Helvetica Neue"
+FONT = (UI_FONT, 12)
+CHOICE_FONT = (UI_FONT, 11, "bold")
+SMALL_FONT = (UI_FONT, 10)
 ATOM = "{http://www.w3.org/2005/Atom}"
 
 
@@ -421,6 +424,12 @@ def music_app():
 
 def music_control(command):
     """command: playpause, next track or previous track."""
+    if IS_WIN:                                       # press the keyboard's media keys
+        import ctypes
+        key = {"playpause": 0xB3, "next track": 0xB0, "previous track": 0xB1}[command]
+        ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+        return
     app = music_app()
     subprocess.run(["osascript", "-e", f'tell application "{app}" to {command}'],
                    capture_output=True, timeout=10)
@@ -431,6 +440,11 @@ def play_song(name):
     query = urllib.parse.quote(name)
     if sys.platform == "darwin":
         subprocess.run(["open", f"spotify:search:{query}"])
+    elif IS_WIN:
+        try:
+            os.startfile(f"spotify:search:{query}")
+        except OSError:
+            webbrowser.open(f"https://open.spotify.com/search/{query}")
     else:
         webbrowser.open(f"https://open.spotify.com/search/{query}")
 
@@ -501,6 +515,8 @@ def open_favourite(target):
         webbrowser.open(target)
     elif sys.platform == "darwin":
         subprocess.run(["open", target])
+    elif IS_WIN:
+        os.startfile(target)
     else:
         webbrowser.open("file://" + target)
 
@@ -521,9 +537,18 @@ def todoist_today(token):
 
 # ---------- Claude ----------
 
+ON_COPIED = None             # set by the buddy, to tell you to paste
+
+
 def open_in_claude(text):
     """Open the Claude app (or claude.ai) with the question already typed in."""
     q = urllib.parse.quote(text[:12000])
+    if IS_WIN and len(q) > 1800:                     # too long for a link on Windows: copy it instead
+        subprocess.run(["clip"], input=text.encode("utf-16"), creationflags=0x08000000)
+        webbrowser.open("https://claude.ai/new")
+        if ON_COPIED:
+            ON_COPIED()
+        return
     if sys.platform == "darwin" and os.path.exists("/Applications/Claude.app"):
         subprocess.run(["open", f"claude://claude.ai/new?q={q}"])
     else:
@@ -542,9 +567,46 @@ def ask_claude(key, messages, system):
 
 # ---------- music check (Mac only) ----------
 
+def _spotify_title_windows():
+    """The Spotify window's title on Windows: "Artist - Song" while playing."""
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def check(hwnd, _):
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n:
+            title = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, title, n + 1)
+            if " - " in title.value:
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                h = kernel32.OpenProcess(0x1000, False, pid.value)
+                if h:
+                    exe, size = ctypes.create_unicode_buffer(400), wintypes.DWORD(400)
+                    if kernel32.QueryFullProcessImageNameW(h, 0, exe, ctypes.byref(size)) \
+                            and exe.value.lower().endswith("spotify.exe"):
+                        found.append(title.value)
+                    kernel32.CloseHandle(h)
+        return True
+    user32.EnumWindows(check, 0)
+    return found[0] if found else None
+
+
 def now_playing():
     """What's playing in Spotify or Apple Music:
     (song, artist, genre, app volume 0-100, seconds into the song) or None."""
+    if IS_WIN:
+        try:
+            title = _spotify_title_windows()
+        except Exception:
+            title = None
+        if not title:
+            return None
+        artist, song = title.split(" - ", 1)
+        return song.strip(), artist.strip(), "", None, None
     if sys.platform != "darwin":
         return None
     asks = {
@@ -594,7 +656,19 @@ def system_volume():
 
 
 def idle_seconds():
-    """How long since you last touched the mouse or keyboard (Mac only)."""
+    """How long since you last touched the mouse or keyboard."""
+    if IS_WIN:
+        try:
+            import ctypes
+
+            class LastInput(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+            li = LastInput()
+            li.cbSize = ctypes.sizeof(li)
+            ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li))
+            return ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000
+        except Exception:
+            return 0
     if sys.platform != "darwin":
         return 0
     try:
@@ -698,6 +772,14 @@ def dance_for(genre):
 # ---------- which app is in front (Mac only) ----------
 
 def front_app():
+    if IS_WIN:                                       # the desktop itself is a window called Progman/WorkerW
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(64)
+            ctypes.windll.user32.GetClassNameW(ctypes.windll.user32.GetForegroundWindow(), buf, 64)
+            return "Finder" if buf.value in ("Progman", "WorkerW") else (buf.value or "other")
+        except Exception:
+            return None
     if sys.platform != "darwin":
         return None
     try:
@@ -739,6 +821,9 @@ def log(msg):
         pass
 
 
+CLEAR_KEY = "#020304"       # Windows paints this colour see-through (almost black, so edges look like outlines)
+
+
 def make_floating(win):
     """Turn a window into a borderless, see-through window that sits on the desktop.
     On a Mac this has to happen while the window is still hidden."""
@@ -746,6 +831,11 @@ def make_floating(win):
     win.update_idletasks()
     win.overrideredirect(True)
     win.wm_attributes("-topmost", True)
+    if IS_WIN:                                       # Windows: one colour becomes see-through
+        win.wm_attributes("-transparentcolor", CLEAR_KEY)
+        win.config(bg=CLEAR_KEY)
+        win.update_idletasks()
+        return CLEAR_KEY
     bg = "white"
     try:
         win.wm_attributes("-transparent", True)
@@ -1361,11 +1451,19 @@ def close_older_pickle():
         with open(PID_FILE) as f:
             old = int(f.read().strip() or 0)
         if old and old != os.getpid():
-            cmd = subprocess.run(["ps", "-p", str(old), "-o", "command="],
-                                 capture_output=True, text=True).stdout
-            if "frog_buddy" not in cmd:                # that number now belongs to another app
-                raise ProcessLookupError
-            os.kill(old, signal.SIGTERM)
+            if IS_WIN:
+                info = subprocess.run(["tasklist", "/FI", f"PID eq {old}", "/V", "/FO", "CSV", "/NH"],
+                                      capture_output=True, text=True, creationflags=0x08000000).stdout
+                if BUDDY_NAME not in info:             # that number now belongs to another app
+                    raise ProcessLookupError
+                subprocess.run(["taskkill", "/PID", str(old), "/F"], capture_output=True,
+                               creationflags=0x08000000)
+            else:
+                cmd = subprocess.run(["ps", "-p", str(old), "-o", "command="],
+                                     capture_output=True, text=True).stdout
+                if "frog_buddy" not in cmd:            # that number now belongs to another app
+                    raise ProcessLookupError
+                os.kill(old, signal.SIGTERM)
             log(f"closed older Pickle (process {old})")
             time.sleep(0.5)
     except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
@@ -1404,7 +1502,7 @@ class Frog:
             pass
         bg = make_floating(r)
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
-        r.geometry(f"{self.W}x{self.H}+{sw - self.W - 10}+{sh - self.H - 80}")
+        r.geometry(f"{self.W}x{self.H}+{sw - self.W - 10}+{sh - self.H - (60 if IS_WIN else 80)}")
 
         c = self.c = tk.Canvas(r, width=self.W, height=self.H, bg=bg,
                                highlightthickness=0, bd=0)
@@ -1450,6 +1548,9 @@ class Frog:
         self.menu.add_separator()
         self.menu.add_command(label=f"Bye bye {BUDDY_NAME}", command=self.leave)
 
+        global ON_COPIED
+        ON_COPIED = lambda: self.root.after(1500, lambda: self.say(
+            "It was too long for a link, so I copied it. Click in Claude and press Ctrl+V!", seconds=10))
         self.state = load_state()
         self.tasks = []
         self.last_done = None
@@ -1472,8 +1573,8 @@ class Frog:
 
     def _make_see_through(self):
         """Switch see-through mode on again now that the windows really exist (needed on newer Macs)."""
-        if USING_COCOA:
-            log("drawing with Apple's windows: see-through")
+        if USING_COCOA or IS_WIN:
+            log("see-through windows ready")
             return
         for win, canvas in ((self.root, self.c), (self.btn_win, getattr(self, "btn_canvas", None))):
             try:
@@ -1528,12 +1629,12 @@ class Frog:
         top.title(BUDDY_NAME + " button")
         bg = make_floating(top)
         sh = self.root.winfo_screenheight()
-        top.geometry(f"{bw}x{bh}+8+{sh - bh - 8}")
+        top.geometry(f"{bw}x{bh}+8+{sh - bh - (60 if IS_WIN else 8)}")
         c = self.btn_canvas = tk.Canvas(top, width=bw, height=bh, bg=bg, highlightthickness=0, bd=0)
         c.pack()
         c.create_rectangle(2, 2, bw - 2, bh - 2, fill="#FFE08A", outline=OUTLINE_COLOR, width=2)
         self.btn_label = c.create_text(bw / 2, bh / 2, text=f"bye bye {BUDDY_NAME}",
-                                       font=("Helvetica Neue", 11, "bold"), fill=OUTLINE_COLOR)
+                                       font=(UI_FONT, 11, "bold"), fill=OUTLINE_COLOR)
         c.bind("<ButtonRelease-1>", lambda e: self.come_back() if self.mode == "away" else self.leave())
         self.btn_shown = True
         self.set_button(False)
@@ -1767,7 +1868,7 @@ class Frog:
         except tk.TclError:
             return
         if self.mode in ("normal", "trip", "away"):     # mouse in the bottom-left corner?
-            self.set_button(px < 170 and py > r.winfo_screenheight() - 70)
+            self.set_button(px < 170 and py > r.winfo_screenheight() - (120 if IS_WIN else 70))
         prev, self.prev_ptr = self.prev_ptr, (lx, ly)
         if not prev or self.dragging or self.mode != "normal" or t < self.trip_cooldown or dt <= 0:
             return
@@ -1792,7 +1893,7 @@ class Frog:
         self.trip_dir = direction
         self.trip_t0 = time.time()
         self.ouch = self.c.create_text(0, 0, text=random.choice(["CROAK!", "HEY!", "ribbit?!", "rude!!"]),
-                                       font=("Helvetica Neue", 11, "bold"), fill="#D33A5A",
+                                       font=(UI_FONT, 11, "bold"), fill="#D33A5A",
                                        state="hidden", tags=("fx",))
         self.stars = [self.c.create_rectangle(0, 0, 0, 0, fill="#F2C94C", outline=OUTLINE_COLOR,
                                               state="hidden", tags=("fx",)) for _ in range(3)]
@@ -2011,7 +2112,7 @@ class Frog:
     def _add_note(self):
         side = random.choice((-1, 1))
         item = self.c.create_text(self.center_x + side * 4 * PIXEL, self.base - self.ph,
-                                  text=random.choice("♪♫"), font=("Helvetica Neue", 13, "bold"),
+                                  text=random.choice("♪♫"), font=(UI_FONT, 13, "bold"),
                                   fill=random.choice((FROG_GREEN, "#F08AA8", "#5BB8E8")), tags=("fx2",))
         self.particles.append({"item": item, "vx": side * 12, "vy": -20, "end": time.time() + 1.4})
 
@@ -2209,8 +2310,9 @@ class Frog:
                                               (f"Focus for {FOCUS_MINUTES} minutes", "focus"),
                                               ("Back", "menu")], seconds=15)
         elif action == "moremenu":
-            self.say("More stuff:", choices=[("Catch me up on emails", "emails"), ("Tech news", "news"),
-                                             ("Open my favourites", "favs"), ("Back", "menu")], seconds=15)
+            more = [] if IS_WIN else [("Catch me up on emails", "emails")]   # email needs the Mac Mail app
+            self.say("More stuff:", choices=more + [("Tech news", "news"), ("Open my favourites", "favs"),
+                                                    ("Back", "menu")], seconds=15)
         elif action == "catchup":
             self.say("Catch you up on...", choices=[("My emails", "emails"), ("Tech news", "news"),
                                                     ("Back", "menu")], seconds=15)
@@ -2405,15 +2507,15 @@ class Frog:
         win.attributes("-topmost", True)
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         win.geometry(f"380x430+{sw - 400}+{max(40, sh - 430 - self.H - 60)}")
-        tk.Label(win, text="What do you need help with?", font=("Helvetica Neue", 14, "bold")).pack(anchor="w", padx=12, pady=(12, 4))
-        log_box = tk.Text(win, height=12, wrap="word", font=("Helvetica Neue", 12), relief="flat",
+        tk.Label(win, text="What do you need help with?", font=(UI_FONT, 14, "bold")).pack(anchor="w", padx=12, pady=(12, 4))
+        log_box = tk.Text(win, height=12, wrap="word", font=(UI_FONT, 12), relief="flat",
                           bg="#F6F4FB", padx=8, pady=6)
         log_box.pack(fill="both", expand=True, padx=12)
         log_box.insert("end", "Type your question below." + (
             "\nClaude will answer right here." if key else
             "\nI'll open the Claude app with it, ready to send.") + "\n")
         log_box.configure(state="disabled")
-        entry = tk.Text(win, height=3, wrap="word", font=("Helvetica Neue", 12), relief="solid", bd=1)
+        entry = tk.Text(win, height=3, wrap="word", font=(UI_FONT, 12), relief="solid", bd=1)
         entry.pack(fill="x", padx=12, pady=(8, 4))
         entry.focus_set()
         with_tasks = tk.BooleanVar(value=False)
@@ -2561,7 +2663,7 @@ class Frog:
     def _got_emails(self, emails):
         if emails is None:
             self.say("I can't see your emails. Add your email account to the Mail app, "
-                     "then let me use Mail when your Mac asks.", seconds=12)
+                     "then let me use Mail when your computer asks.", seconds=12)
             return
         self.emails, self.seen_emails = emails, set()
         if not emails:
